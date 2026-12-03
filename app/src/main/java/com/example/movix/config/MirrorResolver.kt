@@ -34,6 +34,7 @@ object MirrorResolver {
 
     // Hôtes de fallback si l'auto-détection échoue (à essayer dans l'ordre).
     val FALLBACK_HOSTS = listOf(
+        "api.movix.tokyo",
         "api.movix.dog",
         "api.movix.luxe",
         "api.movix.fun",
@@ -42,6 +43,7 @@ object MirrorResolver {
 
     private val resolverClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(com.example.movix.data.SmartDns)
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .build()

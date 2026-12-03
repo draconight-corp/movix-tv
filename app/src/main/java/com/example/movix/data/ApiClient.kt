@@ -43,6 +43,7 @@ object ApiClient {
 
     val okHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(SmartDns)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

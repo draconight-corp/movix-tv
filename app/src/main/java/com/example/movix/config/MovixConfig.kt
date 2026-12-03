@@ -12,8 +12,8 @@ import android.content.Context
  */
 object MovixConfig {
 
-    const val DEFAULT_API_HOST = "api.movix.dog"
-    const val DEFAULT_SITE_HOST = "movix.dog"
+    const val DEFAULT_API_HOST = "api.movix.tokyo"
+    const val DEFAULT_SITE_HOST = "movix.tokyo"
     private const val PREFS = "movix_config"
     private const val KEY_OVERRIDE = "api_host_override"
     private const val KEY_RESOLVED = "api_host_resolved"
