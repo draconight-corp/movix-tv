@@ -1,9 +1,12 @@
 package com.example.movix.data
 
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
 object Repository {
+
+    const val SEEK_CATEGORY = "SeekStreaming"
 
     /**
      * Genres TMDB exposés en rangées dédiées sur l'écran principal.
@@ -196,12 +199,31 @@ object Repository {
     suspend fun searchAll(query: String): List<MovixSearchItem> = coroutineScope {
         val movixDeferred = async { searchMovix(query) }
         val tmdbDeferred = async { searchTmdbMulti(query) }
-        val combined = movixDeferred.await() + tmdbDeferred.await()
-        val seen = HashSet<Long>()
-        combined.filter { item ->
-            val id = item.resolvedTmdbId() ?: return@filter true
-            seen.add(id) // false si déjà vu → filtré
-        }
+        val tmdb = tmdbDeferred.await()
+        val movix = movixDeferred.await()
+            .filter { it.resolvedTmdbId() != null }
+            .map { item -> async { if (item.hasClearType) item else clarifyType(item, tmdb) } }
+            .awaitAll()
+            .filterNotNull()
+        // Un film et une série peuvent porter le même id TMDB
+        (movix + tmdb).distinctBy { it.isTv() to it.resolvedTmdbId() }
+    }
+
+    /**
+     * Le catalogue Movix classe tous les animés en « animes », films comme
+     * séries, alors qu'un id TMDB n'a de sens qu'avec son type : se tromper
+     * ouvre la fiche d'un titre sans aucun rapport. On retrouve le type via
+     * TMDB, en vérifiant le nom ; null si rien ne correspond.
+     */
+    private suspend fun clarifyType(item: MovixSearchItem, tmdb: List<MovixSearchItem>): MovixSearchItem? {
+        val id = item.resolvedTmdbId() ?: return null
+        val name = normalizeTitle(item.displayTitle())
+        tmdb.firstOrNull { it.resolvedTmdbId() == id && normalizeTitle(it.displayTitle()) == name }
+            ?.let { return item.copy(type = it.type) }
+        return listOf("tv", "movie").firstOrNull { type ->
+            val d = runCatching { ApiClient.tmdb.details(type = type, id = id) }.getOrNull()
+            d != null && normalizeTitle(d.displayTitle) == name
+        }?.let { item.copy(type = it) }
     }
 
     /**
@@ -342,7 +364,7 @@ object Repository {
                 url = url,
                 host = "SeekStreaming $seekIdx",
                 language = "FR",
-                category = "SeekStreaming"
+                category = SEEK_CATEGORY
             )
         }
     }
@@ -366,8 +388,8 @@ object Repository {
     }
 
     /**
-     * Ordonne les sources pour privilégier d'abord Viper (Cpasmal), puis les
-     * hôtes voe / uqload, puis le reste. Stable à l'intérieur de chaque bucket.
+     * Ordonne les sources : SeekStreaming d'abord, puis Viper (Cpasmal), puis
+     * les hôtes voe / uqload, puis le reste. Stable à l'intérieur de chaque bucket.
      */
     private val preferredOrder: Comparator<MovixLink> = Comparator { a, b ->
         priorityOf(a).compareTo(priorityOf(b))
@@ -377,6 +399,7 @@ object Repository {
         val cat = link.category.lowercase()
         val host = (link.host ?: "").lowercase()
         val url = link.url.lowercase()
+        if (link.category == SEEK_CATEGORY) return -1
         // 0 = Viper (Cpasmal) — la source la plus fiable historiquement
         if (cat.contains("viper") || cat.contains("cpasmal")) return 0
         // 1 = hôtes VOE / UQLOAD quelle que soit la catégorie d'origine

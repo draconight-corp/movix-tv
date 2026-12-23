@@ -16,8 +16,19 @@ data class WatchEntry(
     val backdropUrl: String?,
     val lastSeason: Int?,
     val lastEpisode: Int?,
-    val updatedAt: Long
-)
+    val updatedAt: Long,
+    // Renseignés à la lecture depuis WatchProgress (0 = rien à reprendre)
+    val positionMs: Long = 0,
+    val durationMs: Long = 0
+) {
+    /** "S01E03 • 23:14", "1:02:14" pour un film, null s'il n'y a rien à dire. */
+    val resumeLabel: String?
+        get() = listOfNotNull(
+            if (isTv && lastSeason != null && lastEpisode != null)
+                "S%02dE%02d".format(lastSeason, lastEpisode) else null,
+            positionMs.takeIf { it > 0 }?.let(WatchProgress::format)
+        ).joinToString(" • ").ifEmpty { null }
+}
 
 /**
  * Historique de visionnage persistant (SharedPreferences + JSON).
@@ -57,7 +68,11 @@ object WatchHistory {
 
     fun all(ctx: Context): List<WatchEntry> {
         val raw = ctx.getSharedPreferences(PREFS, 0).getString(KEY_ENTRIES, null) ?: return emptyList()
-        return runCatching { adapter.fromJson(raw) ?: emptyList() }.getOrDefault(emptyList())
+        val entries = runCatching { adapter.fromJson(raw) }.getOrNull().orEmpty()
+        return entries.map { e ->
+            val p = WatchProgress.get(ctx, e.tmdbId, e.isTv, e.lastSeason, e.lastEpisode)
+            e.copy(positionMs = p?.positionMs ?: 0, durationMs = p?.durationMs ?: 0)
+        }
     }
 
     fun forMovie(ctx: Context, tmdbId: Long, isTv: Boolean): WatchEntry? =
@@ -65,6 +80,7 @@ object WatchHistory {
 
     fun clear(ctx: Context) {
         ctx.getSharedPreferences(PREFS, 0).edit().remove(KEY_ENTRIES).apply()
+        WatchProgress.clearAll(ctx)
     }
 
     private fun save(ctx: Context, entries: List<WatchEntry>) {

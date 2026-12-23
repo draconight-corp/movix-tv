@@ -87,6 +87,7 @@ fun MobileApp(vm: MobileViewModel) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     DetailsScreen(
                         movie = current,
+                        watched = vm.history,
                         onBack = { detailsStack.removeAt(detailsStack.lastIndex) },
                         onPlayed = { vm.refreshHistory() }
                     )

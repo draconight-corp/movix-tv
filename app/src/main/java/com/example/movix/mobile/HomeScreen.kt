@@ -167,6 +167,5 @@ fun WatchEntry.toMovie(): Movie = Movie(
     title = title,
     cardImageUrl = posterUrl,
     backgroundImageUrl = backdropUrl,
-    year = if (isTv && lastSeason != null && lastEpisode != null)
-        "S%02dE%02d".format(lastSeason, lastEpisode) else null
+    year = resumeLabel
 )

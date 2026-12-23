@@ -25,7 +25,10 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.example.movix.history.WatchHistory
+import com.example.movix.history.WatchProgress
 import com.example.movix.webfilter.AdBlocker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -59,6 +62,15 @@ class WebPlaybackActivity : FragmentActivity() {
     private var currentPlayerUrl: String? = null
     // Dernière page principale autorisée (lue depuis le thread réseau)
     @Volatile private var currentPageUrl: String? = null
+
+    // Position de lecture remontée par AdBlocker.PROGRESS_JS (thread du pont JS).
+    // `session` change à chaque vidéo : une page en train d'être quittée ne
+    // peut pas écrire sa position sur l'épisode suivant.
+    @Volatile private var session = 0
+    @Volatile private var positionMs = 0L
+    @Volatile private var durationMs = 0L
+    @Volatile private var forceStart = false // annule la reprise propre au lecteur
+    private var lastSavedAt = 0L
 
     private var backLongPressFired = false
     private var okLongPressFired = false
@@ -163,6 +175,11 @@ class WebPlaybackActivity : FragmentActivity() {
         // Pont JS → natif : permet au script ENDED_DETECT_JS de signaler la
         // fin réelle de la vidéo pour enchaîner sur l'épisode suivant.
         addJavascriptInterface(MovixJsBridge(), "MovixNative")
+        // Suivi de la position. La vidéo est souvent dans une iframe d'un autre
+        // domaine : seul un script « document start » y a accès.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(this, AdBlocker.PROGRESS_JS, setOf("*"))
+        }
         webChromeClient = object : WebChromeClient() {
             override fun onCreateWindow(
                 view: WebView, isDialog: Boolean,
@@ -213,6 +230,8 @@ class WebPlaybackActivity : FragmentActivity() {
                 if (url != null && isAllowedMainFrame(url, isRedirect = false)) initialLoad = false
                 view.evaluateJavascript(AdBlocker.ANTI_POPUP_JS, null)
                 view.evaluateJavascript(AdBlocker.FORCE_PLAY_JS, null)
+                // Repli pour les vieilles WebView (sans effet si déjà installé)
+                view.evaluateJavascript(AdBlocker.PROGRESS_JS, null)
                 // Détection de fin de lecture → épisode suivant (séries uniquement)
                 if (isEpisode) view.evaluateJavascript(AdBlocker.ENDED_DETECT_JS, null)
             }
@@ -229,8 +248,22 @@ class WebPlaybackActivity : FragmentActivity() {
         allowedDomains.clear()
         hostOf(url)?.let { allowedDomains += AdBlocker.baseDomain(it) }
         initialLoad = true
+        session++
+        durationMs = 0
+        val saved = WatchProgress.get(this, tmdbId, isTv, currentSeason, currentEpisode)
+        positionMs = saved?.positionMs ?: 0
+        forceStart = saved?.positionMs == 0L
+        if (positionMs > 0) {
+            Toast.makeText(this, "Reprise à ${WatchProgress.format(positionMs)}", Toast.LENGTH_SHORT).show()
+        }
         webView.stopLoading()
         webView.loadUrl(url)
+    }
+
+    private fun saveProgress() {
+        if (durationMs == 0L) return // la vidéo n'a pas démarré : rien de nouveau
+        lastSavedAt = SystemClock.elapsedRealtime()
+        WatchProgress.save(this, tmdbId, isTv, currentSeason, currentEpisode, positionMs, durationMs)
     }
 
     /**
@@ -460,6 +493,7 @@ class WebPlaybackActivity : FragmentActivity() {
                 if (which == currentIndex) return@setSingleChoiceItems
                 currentIndex = which
                 val newUrl = urls.getOrNull(which) ?: return@setSingleChoiceItems
+                saveProgress() // la nouvelle source reprend à la même minute
                 loadPlayer(newUrl)
             }
             .setNegativeButton("Annuler", null)
@@ -476,6 +510,21 @@ class WebPlaybackActivity : FragmentActivity() {
         @JavascriptInterface
         fun onVideoEnded() {
             runOnUiThread { onPlaybackEnded() }
+        }
+
+        /** "session|secondes" : où reprendre (0 = laisser faire, -1 = au début). */
+        @JavascriptInterface
+        fun resumeInfo(): String = "$session|${if (forceStart && positionMs == 0L) -1 else positionMs / 1000}"
+
+        @JavascriptInterface
+        fun onProgress(fromSession: Int, position: Double, duration: Double) {
+            if (position.isNaN() || duration.isNaN()) return
+            runOnUiThread {
+                if (fromSession != session || isDestroyed) return@runOnUiThread
+                positionMs = (position * 1000).toLong()
+                durationMs = (duration * 1000).toLong()
+                if (SystemClock.elapsedRealtime() - lastSavedAt > SAVE_EVERY_MS) saveProgress()
+            }
         }
     }
 
@@ -541,6 +590,9 @@ class WebPlaybackActivity : FragmentActivity() {
                 Toast.makeText(this@WebPlaybackActivity, "Pas d'épisode suivant disponible", Toast.LENGTH_LONG).show()
                 return@launch
             }
+            saveProgress() // avant de changer d'épisode
+            session++ // l'ancienne page ne doit plus rien écrire
+            positionMs = 0
             // Met à jour l'état + historique, puis remplace l'intent et relance
             currentSeason = next.season
             currentEpisode = next.episode
@@ -594,6 +646,7 @@ class WebPlaybackActivity : FragmentActivity() {
 
     override fun onPause() {
         super.onPause()
+        saveProgress()
         webView.onPause()
     }
 
@@ -618,6 +671,7 @@ class WebPlaybackActivity : FragmentActivity() {
 
     companion object {
         private const val TAG = "WebPlayback"
+        private const val SAVE_EVERY_MS = 10_000L
 
         // Délai avant lancement automatique de l'épisode suivant en fin de lecture
         private const val NEXT_EP_COUNTDOWN_MS = 8_000L

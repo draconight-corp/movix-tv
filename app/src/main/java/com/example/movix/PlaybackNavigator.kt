@@ -4,7 +4,6 @@ import android.content.Context
 import com.example.movix.config.AppMode
 import com.example.movix.config.AppModeStore
 import com.example.movix.data.MovixLink
-import com.example.movix.data.Repository
 
 /**
  * Petit utilitaire partagé par les activités de lecture pour résoudre
@@ -30,23 +29,12 @@ object PlaybackNavigator {
         currentEpisode: Int,
         title: String? = null
     ): NextEpisode? {
-        val isAnime = runCatching {
-            AppModeStore.current(ctx.applicationContext) == AppMode.ANIME
-        }.getOrDefault(false)
-
-        // Résout les sources d'un (saison, épisode) : anime-sama d'abord en mode
-        // Animé, sinon (ou en repli) les providers TMDB classiques.
-        suspend fun sourcesFor(season: Int, episode: Int): List<MovixLink> {
-            if (isAnime && !title.isNullOrBlank()) {
-                val anime = runCatching {
-                    Repository.resolveAnimeSources(title, season, episode)
-                }.getOrDefault(emptyList())
-                if (anime.isNotEmpty()) return anime
-            }
-            return runCatching {
-                Repository.aggregateAllSources(tmdbId, isTv = true, season = season, episode = episode)
-            }.getOrDefault(emptyList())
-        }
+        // anime-sama cherche par titre approché : hors mode Animé, il pourrait
+        // proposer l'épisode d'une tout autre série.
+        val isAnime = AppModeStore.current(ctx.applicationContext) == AppMode.ANIME
+        val movie = Movie(id = tmdbId, tmdbId = tmdbId, isTv = true, title = title)
+        suspend fun sourcesFor(season: Int, episode: Int): List<MovixLink> =
+            PlayerLauncher.resolveSources(movie, season, episode, includeAnime = isAnime)
 
         // Tentative : même saison, épisode suivant
         val sameSeason = sourcesFor(currentSeason, currentEpisode + 1)

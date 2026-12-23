@@ -334,6 +334,14 @@ object AdBlocker {
                       var hasText = (n.innerText || '').trim().length > 0;
                       var alpha2 = parseFloat(s.opacity || '1');
                       if (alpha2 < 0.5 || !hasText) {
+                        // Certains lecteurs (turboembed / SeekStreaming) attendent
+                        // un clic sur ce calque pour débloquer la lecture : on le
+                        // simule. Rien ne s'ouvre : window.open est neutralisé
+                        // ci-dessus. Pas sur un <a>, qui naviguerait.
+                        if (tag === 'div' && !n.__movixClicked && !n.querySelector('video')) {
+                          n.__movixClicked = true;
+                          try { n.dispatchEvent(new MouseEvent('click', { cancelable: true })); } catch(e){}
+                        }
                         try { n.remove(); } catch(e){}
                       }
                     }
@@ -419,6 +427,56 @@ object AdBlocker {
           setTimeout(tryPlay, 1500);
           setTimeout(tryPlay, 3000);
           setTimeout(tryPlay, 5000);
+        })();
+    """.trimIndent()
+
+    /**
+     * Suit la position de la vidéo principale et la remonte à l'app via
+     * `MovixNative.onProgress`, puis, au premier lancement, replace la lecture
+     * à la minute où on s'était arrêté (`MovixNative.resumeInfo`).
+     *
+     * Tant que la reprise n'est pas faite, rien n'est remonté : sinon les
+     * premières secondes écraseraient la position enregistrée. Les vidéos de
+     * moins de 2 min (pubs) sont ignorées.
+     */
+    val PROGRESS_JS = """
+        (function() {
+          if (window.__movixProgressInstalled || !window.MovixNative) return;
+          window.__movixProgressInstalled = true;
+          var session = -1, resumeAt = 0, tries = 0;
+          try {
+            var info = MovixNative.resumeInfo().split('|');
+            session = parseInt(info[0], 10);
+            resumeAt = parseInt(info[1], 10) || 0;
+          } catch(e) { return; }
+          // Le lecteur SeekStreaming (turboembed) a sa propre reprise, qui saute
+          // avant que le flux soit prêt et reste bloquée en chargement : on
+          // efface sa mémoire, c'est l'app qui replace la lecture.
+          try {
+            Object.keys(localStorage).forEach(function(k) {
+              if (k.indexOf('resume:') === 0) localStorage.removeItem(k);
+            });
+          } catch(e) {}
+          setInterval(function() {
+            try {
+              var v = null;
+              document.querySelectorAll('video').forEach(function(x) {
+                if (isFinite(x.duration) && x.duration > 120 && (!v || x.duration > v.duration)) v = x;
+              });
+              if (!v || !(v.currentTime > 0)) return;
+              if (resumeAt !== 0) {
+                var target = Math.max(resumeAt, 0);
+                // Terminé si on y est (le lecteur a parfois sa propre reprise)
+                if (Math.abs(v.currentTime - target) < 20 || target > v.duration - 10 || tries >= 5) {
+                  resumeAt = 0;
+                } else {
+                  if (v.readyState >= 2 && !v.seeking) { tries++; v.currentTime = target; }
+                  return;
+                }
+              }
+              MovixNative.onProgress(session, v.currentTime, v.duration);
+            } catch(e) {}
+          }, 1000);
         })();
     """.trimIndent()
 

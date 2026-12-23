@@ -49,6 +49,7 @@ class MainFragment : BrowseSupportFragment() {
 
     // ── État du défilement infini "Je ne sais pas quoi regarder" ─────────────
     private var suggestionAdapter: ArrayObjectAdapter? = null
+    private var resumeAdapter: ArrayObjectAdapter? = null
     private var suggestionPage = 0
     private var loadingMore = false
     private val suggestionSeen = mutableSetOf<Long>()
@@ -118,26 +119,9 @@ class MainFragment : BrowseSupportFragment() {
             modeAdapter.add(LiveTvEntry)
             rowsAdapter.add(ListRow(HeaderItem(rowIndex++, "Mode"), modeAdapter))
 
-            // ── Reprendre (historique), filtré au mode courant ──────────────
-            val history = WatchHistory.all(requireContext().applicationContext)
-            if (history.isNotEmpty()) {
-                val resumeAdapter = ArrayObjectAdapter(cardPresenter)
-                history.forEach { entry ->
-                    val tag = if (entry.isTv && entry.lastSeason != null && entry.lastEpisode != null) {
-                        "S${entry.lastSeason.toString().padStart(2, '0')}E${entry.lastEpisode.toString().padStart(2, '0')}"
-                    } else null
-                    resumeAdapter.add(Movie(
-                        id = entry.tmdbId,
-                        tmdbId = entry.tmdbId,
-                        isTv = entry.isTv,
-                        title = entry.title,
-                        cardImageUrl = entry.posterUrl,
-                        backgroundImageUrl = entry.backdropUrl,
-                        year = tag
-                    ))
-                }
-                rowsAdapter.add(ListRow(HeaderItem(rowIndex++, "Reprendre"), resumeAdapter))
-            }
+            // ── Reprendre (historique) ──────────────────────────────────────
+            resumeAdapter = null
+            refreshResumeRow()
 
             // ── Suggestions à défilement infini ─────────────────────────────
             val suggAdapter = ArrayObjectAdapter(cardPresenter)
@@ -174,6 +158,37 @@ class MainFragment : BrowseSupportFragment() {
                     Toast.LENGTH_LONG
                 ).show()
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // L'épisode et la minute ont pu changer pendant la lecture
+        refreshResumeRow()
+    }
+
+    /** Crée ou met à jour la rangée « Reprendre », juste sous la rangée « Mode ». */
+    private fun refreshResumeRow() {
+        if (!::rowsAdapter.isInitialized || rowsAdapter.size() == 0) return // catalogue pas encore chargé
+        val movies = WatchHistory.all(requireContext().applicationContext).map { entry ->
+            Movie(
+                id = entry.tmdbId,
+                tmdbId = entry.tmdbId,
+                isTv = entry.isTv,
+                title = entry.title,
+                cardImageUrl = entry.posterUrl,
+                backgroundImageUrl = entry.backdropUrl,
+                year = entry.resumeLabel
+            )
+        }
+        val current = resumeAdapter
+        if (current == null) {
+            if (movies.isEmpty()) return
+            val created = ArrayObjectAdapter(CardPresenter()).apply { addAll(0, movies) }
+            resumeAdapter = created
+            rowsAdapter.add(1, ListRow(HeaderItem(RESUME_ROW_ID, "Reprendre"), created))
+        } else if (current.unmodifiableList<Movie>() != movies) {
+            current.setItems(movies, null)
         }
     }
 
@@ -387,6 +402,7 @@ class MainFragment : BrowseSupportFragment() {
 
     companion object {
         private const val TAG = "MainFragment"
+        private const val RESUME_ROW_ID = 10_000L
         private const val BACKGROUND_UPDATE_DELAY = 300
         // Précharge la page suivante quand il reste ≤ N cartes avant la fin
         private const val PREFETCH_THRESHOLD = 6

@@ -62,6 +62,24 @@ data class MovixLink(
     val quality: String? = null,
     val category: String = "Source"
 ) {
+    /** Vidéo supprimée chez l'hébergeur (voir [LinkHealth]). */
+    val isDead: Boolean get() = category == LinkHealth.DEAD_CATEGORY
+
+    val isBlocked: Boolean get() = category == LinkHealth.BLOCKED_CATEGORY
+
+    /** "13 sources • 4 bloquées • 8 liens morts" */
+    companion object {
+        fun summary(links: List<MovixLink>): String {
+            val dead = links.count { it.isDead }
+            val blocked = links.count { it.isBlocked }
+            return listOfNotNull(
+                (links.size - dead - blocked).let { "$it source" + if (it > 1) "s" else "" },
+                blocked.takeIf { it > 0 }?.let { "$it bloquée" + if (it > 1) "s" else "" },
+                dead.takeIf { it > 0 }?.let { if (it > 1) "$it liens morts" else "1 lien mort" }
+            ).joinToString(" • ")
+        }
+    }
+
     fun bestUrl(): String = url
     fun displayName(): String = listOfNotNull(
         host?.takeIf { it.isNotBlank() },
@@ -282,7 +300,14 @@ data class MovixSearchItem(
     @Json(name = "vote_average") val voteAverage: Double? = null
 ) {
     fun displayTitle(): String = title ?: name ?: "Sans titre"
-    fun resolvedTmdbId(): Long? = tmdbId ?: id
+    // Jamais `id` en repli : c'est l'identifiant interne de Movix, qui désigne
+    // un tout autre titre chez TMDB (parfois un film adulte).
+    fun resolvedTmdbId(): Long? = tmdbId
+
+    /** Faux pour « animes », « doc »… qui mélangent films et séries. */
+    val hasClearType: Boolean
+        get() = isTv() || (type ?: modelType).equals("movie", ignoreCase = true)
+
     fun isTv(): Boolean {
         val t = (type ?: modelType ?: "").lowercase()
         return t.contains("tv") || t.contains("series") || t.contains("show")

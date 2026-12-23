@@ -79,7 +79,7 @@ fun HistoryScreen(vm: MobileViewModel, onOpen: (Movie) -> Unit) {
                         Text(entry.title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            movie.year?.let { "Série • dernier vu : $it" } ?: if (entry.isTv) "Série" else "Film",
+                            listOfNotNull(if (entry.isTv) "Série" else "Film", entry.resumeLabel).joinToString(" • "),
                             style = MaterialTheme.typography.bodySmall,
                             color = MovixRed
                         )

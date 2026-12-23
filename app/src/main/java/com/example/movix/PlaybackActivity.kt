@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.example.movix.history.WatchHistory
+import com.example.movix.history.WatchProgress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -117,6 +118,14 @@ class PlaybackActivity : FragmentActivity() {
                 if (which == currentIndex) return@setSingleChoiceItems
                 currentIndex = which
                 val newUrl = urls.getOrNull(which) ?: return@setSingleChoiceItems
+                if (!isDirectStream(newUrl)) {
+                    // Source « page web » : ExoPlayer ne sait pas la lire
+                    startActivity(Intent(intent).setClass(this, WebPlaybackActivity::class.java)
+                        .putExtra(EXTRA_URL, newUrl)
+                        .putExtra(EXTRA_INDEX, which))
+                    finish()
+                    return@setSingleChoiceItems
+                }
                 val frag = supportFragmentManager.findFragmentById(android.R.id.content)
                 if (frag is PlaybackVideoFragment) {
                     frag.changeSource(newUrl)
@@ -125,6 +134,14 @@ class PlaybackActivity : FragmentActivity() {
             .setNegativeButton("Annuler", null)
             .show()
     }
+
+    /** Où reprendre (0 = au début). */
+    fun resumePositionMs(): Long =
+        WatchProgress.get(this, tmdbId, isTv, currentSeason, currentEpisode)?.positionMs ?: 0
+
+    fun saveProgress(positionMs: Long, durationMs: Long) = WatchProgress.save(
+        this, tmdbId, isTv, currentSeason, currentEpisode, positionMs, durationMs
+    )
 
     /**
      * Appelé par [PlaybackVideoFragment] quand ExoPlayer atteint STATE_ENDED

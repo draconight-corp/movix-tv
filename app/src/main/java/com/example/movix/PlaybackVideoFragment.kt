@@ -14,7 +14,11 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.leanback.LeanbackPlayerAdapter
+import androidx.lifecycle.lifecycleScope
 import com.example.movix.data.ApiClient
+import com.example.movix.history.WatchProgress
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @UnstableApi
 class PlaybackVideoFragment : VideoSupportFragment() {
@@ -49,7 +53,13 @@ class PlaybackVideoFragment : VideoSupportFragment() {
             .build()
 
         val mediaItem = buildMediaItem(url, title)
-        exo.setMediaItem(mediaItem)
+        val resumeMs = (activity as? PlaybackActivity)?.resumePositionMs() ?: 0
+        if (resumeMs > 0) {
+            exo.setMediaItem(mediaItem, resumeMs)
+            Toast.makeText(requireContext(), "Reprise à ${WatchProgress.format(resumeMs)}", Toast.LENGTH_SHORT).show()
+        } else {
+            exo.setMediaItem(mediaItem)
+        }
         exo.prepare()
         exo.playWhenReady = true
         exo.addListener(object : Player.Listener {
@@ -77,6 +87,19 @@ class PlaybackVideoFragment : VideoSupportFragment() {
         glue.isSeekEnabled = true
 
         player = exo
+
+        // Sauvegarde régulière : la position survit à une coupure de courant
+        lifecycleScope.launch {
+            while (true) {
+                delay(15_000)
+                if (exo.isPlaying) saveProgress()
+            }
+        }
+    }
+
+    private fun saveProgress() {
+        val exo = player ?: return
+        (activity as? PlaybackActivity)?.saveProgress(exo.currentPosition, exo.duration)
     }
 
     private fun buildMediaItem(url: String, title: String): MediaItem {
@@ -112,7 +135,8 @@ class PlaybackVideoFragment : VideoSupportFragment() {
     fun changeSource(newUrl: String) {
         val exo = player ?: return
         val newItem = buildMediaItem(newUrl, glue.title?.toString().orEmpty())
-        exo.setMediaItem(newItem)
+        // Même film, autre source : on reste à la même minute
+        exo.setMediaItem(newItem, exo.currentPosition)
         exo.prepare()
         exo.playWhenReady = true
     }
@@ -124,6 +148,7 @@ class PlaybackVideoFragment : VideoSupportFragment() {
 
     override fun onPause() {
         super.onPause()
+        saveProgress()
         player?.playWhenReady = false
     }
 

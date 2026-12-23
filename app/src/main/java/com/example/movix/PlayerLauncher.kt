@@ -4,6 +4,7 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import com.example.movix.data.LinkHealth
 import com.example.movix.data.MovixLink
 import com.example.movix.data.Repository
 import com.example.movix.mobile.MobilePlayerActivity
@@ -31,13 +32,17 @@ object PlayerLauncher {
      * Recherche unifiée des sources : anime-sama (par titre) ET providers TMDB
      * en parallèle. anime-sama renvoie une liste vide pour les titres
      * non-animés, donc c'est sans effet pour films/séries.
+     *
+     * Ordre : SeekStreaming, puis les autres, puis les liens morts.
      */
-    suspend fun resolveSources(m: Movie, season: Int?, episode: Int?): List<MovixLink> =
+    suspend fun resolveSources(
+        m: Movie, season: Int?, episode: Int?, includeAnime: Boolean = true
+    ): List<MovixLink> =
         withContext(Dispatchers.IO) {
             coroutineScope {
                 val anime = async {
                     val title = m.title
-                    if (title.isNullOrBlank()) emptyList()
+                    if (!includeAnime || title.isNullOrBlank()) emptyList()
                     else runCatching { Repository.resolveAnimeSources(title, season, episode) }
                         .getOrDefault(emptyList())
                 }
@@ -45,7 +50,10 @@ object PlayerLauncher {
                     runCatching { Repository.aggregateAllSources(m.tmdbId, m.isTv, season, episode) }
                         .getOrDefault(emptyList())
                 }
-                anime.await() + tmdb.await()
+                val all = (anime.await() + tmdb.await())
+                    .distinctBy { it.url }
+                    .sortedBy { it.category != Repository.SEEK_CATEGORY } // tri stable
+                LinkHealth.sortOutDead(all)
             }
         }
 

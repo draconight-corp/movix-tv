@@ -38,6 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,6 +48,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -64,7 +66,9 @@ import com.example.movix.data.MovixLink
 import com.example.movix.data.Repository
 import com.example.movix.data.TmdbEpisode
 import com.example.movix.data.TmdbItem
+import com.example.movix.history.WatchEntry
 import com.example.movix.history.WatchHistory
+import com.example.movix.history.WatchProgress
 import kotlinx.coroutines.launch
 
 /** Sources trouvées pour un film / un épisode, en attente du choix. */
@@ -72,7 +76,7 @@ private data class SourceChoice(val links: List<MovixLink>, val season: Int?, va
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DetailsScreen(movie: Movie, onBack: () -> Unit, onPlayed: () -> Unit) {
+fun DetailsScreen(movie: Movie, watched: List<WatchEntry>, onBack: () -> Unit, onPlayed: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -81,7 +85,9 @@ fun DetailsScreen(movie: Movie, onBack: () -> Unit, onPlayed: () -> Unit) {
     var episodes by remember { mutableStateOf<List<TmdbEpisode>?>(null) }
     var resolving by remember { mutableStateOf<String?>(null) } // libellé en cours de recherche
     var choice by remember { mutableStateOf<SourceChoice?>(null) }
-    val history = remember { WatchHistory.forMovie(ctx, movie.tmdbId, movie.isTv) }
+    // Suit `watched` : à jour dès qu'on revient du lecteur
+    val history = watched.firstOrNull { it.tmdbId == movie.tmdbId && it.isTv == movie.isTv }
+    fun progressOf(s: Int?, e: Int?) = WatchProgress.get(ctx, movie.tmdbId, movie.isTv, s, e)?.takeIf { it.positionMs > 0 }
 
     LaunchedEffect(Unit) {
         val d = Repository.details(TmdbItem(id = movie.tmdbId, mediaType = if (movie.isTv) "tv" else "movie"))
@@ -117,7 +123,7 @@ fun DetailsScreen(movie: Movie, onBack: () -> Unit, onPlayed: () -> Unit) {
             resolving = null
             when {
                 links.isEmpty() -> Toast.makeText(ctx, "Aucune source trouvée pour le moment.", Toast.LENGTH_LONG).show()
-                links.size == 1 -> launch(ctx, full, links, 0, s, e, onPlayed)
+                links.size == 1 && !links[0].isDead && !links[0].isBlocked -> launch(ctx, full, links, 0, s, e, onPlayed)
                 else -> choice = SourceChoice(links, s, e)
             }
         }
@@ -134,7 +140,8 @@ fun DetailsScreen(movie: Movie, onBack: () -> Unit, onPlayed: () -> Unit) {
                     val hs = history?.lastSeason
                     val he = history?.lastEpisode
                     if (hs != null && he != null) {
-                        label = "Reprendre S%02dE%02d".format(hs, he)
+                        label = "Reprendre S%02dE%02d".format(hs, he) +
+                            (history.positionMs.takeIf { it > 0 }?.let { " à " + WatchProgress.format(it) } ?: "")
                         action = { play(hs, he) }
                     } else {
                         val s = season ?: 1
@@ -142,13 +149,23 @@ fun DetailsScreen(movie: Movie, onBack: () -> Unit, onPlayed: () -> Unit) {
                         action = { play(s, episodes?.firstOrNull()?.episodeNumber ?: 1) }
                     }
                 } else {
-                    label = "Regarder"
+                    label = history?.positionMs?.takeIf { it > 0 }
+                        ?.let { "Reprendre à " + WatchProgress.format(it) } ?: "Regarder"
                     action = { play(null, null) }
                 }
                 Button(onClick = action, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
                     Text(label, fontWeight = FontWeight.Bold)
+                }
+                if (history != null && history.positionMs > 0) {
+                    TextButton(
+                        onClick = {
+                            WatchProgress.restart(ctx, movie.tmdbId, movie.isTv, history.lastSeason, history.lastEpisode)
+                            play(history.lastSeason, history.lastEpisode)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Recommencer depuis le début") }
                 }
                 full.description?.takeIf { it.isNotBlank() }?.let { Overview(it) }
             }
@@ -182,7 +199,7 @@ fun DetailsScreen(movie: Movie, onBack: () -> Unit, onPlayed: () -> Unit) {
             } else if (eps != null) {
                 items(eps, key = { "${it.seasonNumber}-${it.episodeNumber}" }) { ep ->
                     val lastSeen = history?.lastSeason == ep.seasonNumber && history.lastEpisode == ep.episodeNumber
-                    EpisodeRow(ep, lastSeen) { play(ep.seasonNumber, ep.episodeNumber) }
+                    EpisodeRow(ep, lastSeen, remember(watched, ep) { progressOf(ep.seasonNumber, ep.episodeNumber) }) { play(ep.seasonNumber, ep.episodeNumber) }
                 }
             }
         }
@@ -207,7 +224,7 @@ fun DetailsScreen(movie: Movie, onBack: () -> Unit, onPlayed: () -> Unit) {
     choice?.let { c ->
         ModalBottomSheet(onDismissRequest = { choice = null }) {
             Text(
-                "${c.links.size} sources",
+                MovixLink.summary(c.links),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 16.dp)
@@ -223,7 +240,7 @@ fun DetailsScreen(movie: Movie, onBack: () -> Unit, onPlayed: () -> Unit) {
                     item(key = "h-$category") {
                         Text(
                             category,
-                            color = MovixRed,
+                            color = if (group.first().value.run { isDead || isBlocked }) MaterialTheme.colorScheme.onSurfaceVariant else MovixRed,
                             style = MaterialTheme.typography.labelLarge,
                             modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp)
                         )
@@ -232,6 +249,7 @@ fun DetailsScreen(movie: Movie, onBack: () -> Unit, onPlayed: () -> Unit) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
+                                .alpha(if (link.isDead || link.isBlocked) 0.45f else 1f)
                                 .clickable {
                                     choice = null
                                     launch(ctx, full, c.links, idx, c.season, c.episode, onPlayed)
@@ -364,7 +382,7 @@ private fun Overview(text: String) {
 }
 
 @Composable
-private fun EpisodeRow(ep: TmdbEpisode, lastSeen: Boolean, onClick: () -> Unit) {
+private fun EpisodeRow(ep: TmdbEpisode, lastSeen: Boolean, progress: WatchProgress.Progress?, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -403,8 +421,12 @@ private fun EpisodeRow(ep: TmdbEpisode, lastSeen: Boolean, onClick: () -> Unit) 
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            if (lastSeen) {
-                Text("Dernier vu", style = MaterialTheme.typography.labelSmall, color = MovixRed)
+            val status = listOfNotNull(
+                if (lastSeen) "Dernier vu" else null,
+                progress?.let { "arrêté à " + WatchProgress.format(it.positionMs) }
+            ).joinToString(" • ")
+            if (status.isNotEmpty()) {
+                Text(status, style = MaterialTheme.typography.labelSmall, color = MovixRed)
             }
             ep.overview?.takeIf { it.isNotBlank() }?.let {
                 Text(

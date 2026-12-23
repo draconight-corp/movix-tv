@@ -25,6 +25,7 @@ import com.example.movix.data.MovixLink
 import com.example.movix.data.Repository
 import com.example.movix.data.TmdbItem
 import com.example.movix.history.WatchHistory
+import com.example.movix.history.WatchProgress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -34,6 +35,7 @@ class VideoDetailsFragment : DetailsSupportFragment() {
     private var detailsBackground: DetailsSupportFragmentBackgroundController? = null
     private lateinit var presenterSelector: ClassPresenterSelector
     private lateinit var rowsAdapter: ArrayObjectAdapter
+    private val actionAdapter = ArrayObjectAdapter()
     private var movie: Movie? = null
     private var tmdbItem: TmdbItem? = null
 
@@ -121,18 +123,37 @@ class VideoDetailsFragment : DetailsSupportFragment() {
                 })
         }
 
-        val actionAdapter = ArrayObjectAdapter()
-        val history = WatchHistory.forMovie(requireContext().applicationContext, m.tmdbId, m.isTv)
-        if (m.isTv && history?.lastSeason != null && history.lastEpisode != null) {
-            val tag = "S${history.lastSeason.toString().padStart(2, '0')}E${history.lastEpisode.toString().padStart(2, '0')}"
-            actionAdapter.add(Action(ACTION_RESUME, "Reprendre $tag"))
-            actionAdapter.add(Action(ACTION_WATCH, "Choisir un autre épisode"))
-        } else {
-            actionAdapter.add(Action(ACTION_WATCH, getString(R.string.watch_now)))
-        }
         row.actionsAdapter = actionAdapter
+        refreshActions(m)
 
         rowsAdapter.add(row)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        movie?.let(::refreshActions) // la position a changé si on revient du lecteur
+    }
+
+    private fun refreshActions(m: Movie) {
+        val history = WatchHistory.forMovie(requireContext().applicationContext, m.tmdbId, m.isTv)
+        val at = history?.positionMs?.takeIf { it > 0 }?.let { " à ${WatchProgress.format(it)}" }.orEmpty()
+        val actions = mutableListOf<Action>()
+        if (m.isTv && history?.lastSeason != null && history.lastEpisode != null) {
+            val tag = "S${history.lastSeason.toString().padStart(2, '0')}E${history.lastEpisode.toString().padStart(2, '0')}"
+            actions += Action(ACTION_RESUME, "Reprendre $tag" + at)
+            if (at.isNotEmpty()) actions += Action(ACTION_RESTART, "Depuis le début")
+            actions += Action(ACTION_WATCH, "Choisir un autre épisode")
+        } else if (at.isNotEmpty()) {
+            actions += Action(ACTION_RESUME, "Reprendre$at")
+            actions += Action(ACTION_RESTART, "Depuis le début")
+        } else {
+            actions += Action(ACTION_WATCH, getString(R.string.watch_now))
+        }
+        // Ne rien toucher si c'est identique : le focus télécommande serait perdu
+        val labels = { list: List<Action> -> list.map { it.label1.toString() } }
+        if (labels(actionAdapter.unmodifiableList()) != labels(actions)) {
+            actionAdapter.setItems(actions, null)
+        }
     }
 
     private fun setupDetailsOverviewRowPresenter() {
@@ -143,6 +164,7 @@ class VideoDetailsFragment : DetailsSupportFragment() {
             when (action.id) {
                 ACTION_WATCH -> onWatchClicked()
                 ACTION_RESUME -> onResumeClicked()
+                ACTION_RESTART -> onRestartClicked()
             }
         }
         presenterSelector.addClassPresenter(DetailsOverviewRow::class.java, detailsPresenter)
@@ -182,6 +204,14 @@ class VideoDetailsFragment : DetailsSupportFragment() {
         if (s != null && e != null) resolveAndPlay(m, s, e) else onWatchClicked()
     }
 
+    private fun onRestartClicked() {
+        val m = movie ?: return
+        val ctx = requireContext().applicationContext
+        val h = WatchHistory.forMovie(ctx, m.tmdbId, m.isTv) ?: return
+        WatchProgress.restart(ctx, m.tmdbId, m.isTv, h.lastSeason, h.lastEpisode)
+        onResumeClicked()
+    }
+
     private fun chooseSeasonAndEpisode(m: Movie) {
         lifecycleScope.launch {
             val item = tmdbItem ?: runCatching {
@@ -219,7 +249,10 @@ class VideoDetailsFragment : DetailsSupportFragment() {
             var preselectedIdx = -1
             val labels = episodes.mapIndexed { i, ep ->
                 val tag = "E${ep.episodeNumber.toString().padStart(2, '0')}"
-                val name = ep.name ?: ""
+                val stopped = WatchProgress.get(requireContext(), m.tmdbId, true, season, ep.episodeNumber)
+                    ?.takeIf { it.positionMs > 0 }
+                val name = ep.name.orEmpty() +
+                    stopped?.let { "   (arrêté à ${WatchProgress.format(it.positionMs)})" }.orEmpty()
                 if (ep.episodeNumber == lastWatchedEp) {
                     preselectedIdx = i
                     "▶ $tag • $name   (dernier vu)"
@@ -257,14 +290,13 @@ class VideoDetailsFragment : DetailsSupportFragment() {
             }
 
             WatchHistory.record(requireContext().applicationContext, m, season, episode)
-            if (links.size == 1) {
+            if (links.size == 1 && !links[0].isDead && !links[0].isBlocked) {
                 launchPlayer(m, links, 0, season, episode)
                 return@launch
             }
 
-            val grouped = links.groupBy { it.category }
             val title = buildString {
-                append("Sources (${links.size}) — ${grouped.size} catégorie(s)")
+                append(MovixLink.summary(links))
                 if (isSpiderNoir(m)) append("\nℹ️ Version noir & blanc dispo dans Seekstreaming 4")
             }
             val flatLabels = links.map(PlayerLauncher::sourceLabel).toTypedArray()
@@ -311,6 +343,7 @@ class VideoDetailsFragment : DetailsSupportFragment() {
         private const val TAG = "VideoDetailsFragment"
         private const val ACTION_WATCH = 1L
         private const val ACTION_RESUME = 2L
+        private const val ACTION_RESTART = 3L
         private const val DETAIL_THUMB_WIDTH = 200
         private const val DETAIL_THUMB_HEIGHT = 300
     }

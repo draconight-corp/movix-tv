@@ -45,6 +45,7 @@ dependencies {
     implementation(libs.androidx.fragment.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
+    implementation(libs.androidx.webkit)
     implementation(libs.glide)
 
     implementation(libs.retrofit)

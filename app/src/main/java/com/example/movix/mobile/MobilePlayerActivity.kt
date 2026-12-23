@@ -31,7 +31,9 @@ import com.example.movix.PlayerLauncher
 import com.example.movix.R
 import com.example.movix.data.ApiClient
 import com.example.movix.history.WatchHistory
+import com.example.movix.history.WatchProgress
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -111,7 +113,23 @@ class MobilePlayerActivity : FragmentActivity() {
         })
         playerView.player = exo
         player = exo
-        play(url)
+        val resumeMs = WatchProgress.get(this, tmdbId, isTv, season, episode)?.positionMs ?: 0
+        if (resumeMs > 0) {
+            Toast.makeText(this, "Reprise à ${WatchProgress.format(resumeMs)}", Toast.LENGTH_SHORT).show()
+        }
+        play(url, resumeMs)
+        // Sauvegarde régulière, en plus de celle faite en quittant
+        lifecycleScope.launch {
+            while (true) {
+                delay(15_000)
+                if (exo.isPlaying) saveProgress()
+            }
+        }
+    }
+
+    private fun saveProgress() {
+        val exo = player ?: return
+        WatchProgress.save(this, tmdbId, isTv, season, episode, exo.currentPosition, exo.duration)
     }
 
     private fun buildLayout(): View {
@@ -173,7 +191,7 @@ class MobilePlayerActivity : FragmentActivity() {
         if (isEpisode) append("  •  S%02dE%02d".format(season, episode))
     }
 
-    private fun play(url: String) {
+    private fun play(url: String, startMs: Long) {
         val item = MediaItem.Builder().setUri(url).apply {
             when {
                 url.contains(".m3u8") -> setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -181,7 +199,7 @@ class MobilePlayerActivity : FragmentActivity() {
             }
         }.build()
         player?.run {
-            setMediaItem(item)
+            if (startMs > 0) setMediaItem(item, startMs) else setMediaItem(item)
             prepare()
             playWhenReady = true
         }
@@ -197,7 +215,8 @@ class MobilePlayerActivity : FragmentActivity() {
                 currentIndex = which
                 val newUrl = urls.getOrNull(which) ?: return@setSingleChoiceItems
                 if (PlayerLauncher.isDirectStream(newUrl)) {
-                    play(newUrl)
+                    // Même film, autre source : on reste à la même minute
+                    play(newUrl, player?.currentPosition ?: 0)
                 } else {
                     // Source "page web" : on passe au lecteur web verrouillé
                     startActivity(Intent(intent).setClass(this, com.example.movix.WebPlaybackActivity::class.java)
@@ -238,6 +257,7 @@ class MobilePlayerActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        saveProgress()
         player?.pause()
     }
 
